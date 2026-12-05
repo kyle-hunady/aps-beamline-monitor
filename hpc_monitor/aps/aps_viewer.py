@@ -435,6 +435,17 @@ const LS={get(k,d){try{return JSON.parse(localStorage.getItem('apsv_'+k))??d}cat
           set(k,v){try{localStorage.setItem('apsv_'+k,JSON.stringify(v))}catch(e){}}};
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const MON3={JAN:0,FEB:1,MAR:2,APR:3,MAY:4,JUN:5,JUL:6,AUG:7,SEP:8,OCT:9,NOV:10,DEC:11};
+const utcMs=s=>{const m=/^([A-Z]{3}) (\d+), (\d{4}) (\d+):(\d+):(\d+)/.exec(s||'');return m&&(m[1] in MON3)?Date.UTC(+m[3],MON3[m[1]],+m[2],+m[4],+m[5],+m[6]):null};
+// APS saveData creates scan_NNNN.mda at scan START with 0 points and writes every point only when the scan ENDS.
+// So a running scan shows nothing until it finishes. RUNNING says which scan that is and when its points should land
+// (start + median start-to-start gap of the last finished scans with the same number of points).
+const RUNNING=(()=>{const M=FILES.filter(f=>f.type==='mda'&&f.npts&&utcMs(f.time)).map(f=>({f,t:utcMs(f.time)})).sort((a,b)=>a.t-b.t);
+  const last=M[M.length-1];if(!last||last.f.acquired>=last.f.npts)return null;
+  const same=M.filter(x=>x.f.npts===last.f.npts),gaps=[];for(let i=1;i<same.length;i++)gaps.push(same[i].t-same[i-1].t);
+  const g=gaps.slice(-6).filter(x=>x>60e3&&x<6*3600e3).sort((a,b)=>a-b),med=g.length?g[Math.floor(g.length/2)]:null;
+  return {name:last.f.rel.split('/').pop().replace('.mda',''),start:last.t,npts:last.f.npts,acq:last.f.acquired,eta:med?last.t+med:null}})();
+const hhmm=ms=>new Date(ms).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+const runningNote=()=>!RUNNING?'':`${RUNNING.name} is running (started ${hhmm(RUNNING.start)}; ${RUNNING.acq}/${RUNNING.npts} points in its file so far). APS writes a scan's points only when it ends`+(RUNNING.eta?`, expected ≈ ${hhmm(RUNNING.eta)}; the next pull after that brings them in.`:'.');
 const locT=s=>{const m=/^([A-Z]{3}) (\d+), (\d{4}) (\d+):(\d+):(\d+)/.exec(s||'');if(!m||!(m[1] in MON3))return s||'';const d=new Date(Date.UTC(+m[3],MON3[m[1]],+m[2],+m[4],+m[5],+m[6]));return d.toLocaleString([],{month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false,timeZoneName:'short'})};
 const human=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(1)+' MB';
 const seen=new Set(LS.get('seen',[]));
@@ -511,7 +522,9 @@ function trends(){
   const cb=k=>`<label style="margin-right:14px;white-space:nowrap"><input type="checkbox" class="tk" value="${k}"${sel.includes(k)?' checked':''}> ${esc(trendLabel(k).replace(/^Temperature: /,''))}<span class="mut">${liveNote(k)}</span></label>`;
   const box=`<b>Temperature</b><br>${trendKeys().filter(isTemp).map(cb).join('')}<br><b>Counts and monitors</b><br>${trendKeys().filter(k=>!isTemp(k)).map(cb).join('')}`;
   document.getElementById('view').innerHTML=`<h2>Trends vs time</h2>
-  <p class="mut">Tick any variable: each gets its own panel, all sharing one time axis (zoom one, all follow). Every point of every scan; gaps are between scans
+  <p class="pst busy" style="display:${RUNNING?'block':'none'};margin:6px 0">${esc(runningNote())}</p>
+  <p class="mut">New points appear once per FINISHED scan (APS fills each scan file only at the end of the scan), then within one pull interval.
+  Tick any variable: each gets its own panel, all sharing one time axis (zoom one, all follow). Every point of every scan; gaps are between scans
   (nothing is logged there). Point time ≈ scan start + dwell + measured overhead. Your choices are remembered in this browser.</p>
   <div class="ctl" style="display:block;line-height:2">${box}</div>
   <div class="ctl"><label>show <select id="twin"><option value="all">whole run</option><option value="12">last 12 h</option><option value="3">last 3 h</option><option value="1">last 1 h</option></select></label>
@@ -826,7 +839,7 @@ const pz=document.getElementById('pause');pz.checked=LS.get('pause',false);pz.on
     const L=S.last,lt=L?`last pull ${hm(L.when)}: `+(L.ok?(L.new_files===0?'nothing new':L.new_files==null?'done':`${L.new_files} new file${L.new_files==1?'':'s'}`):'FAILED ('+(L.message||L.error||'?')+')'):'no pull yet';
     if(L)st.title=[L.message].concat(L.lines||[],L.build_tail||[]).join('\n');
     if(S.busy)show(`Pulling from APS... ${mmss(S.now-S.busy_since)} (${S.busy==='auto'?'auto':'Pull now'})`,'busy');
-    else if(S.auto)show(`Live: ${lt} · next in ${mmss((S.next_at||S.now)-S.now)}`,L&&!L.ok?'bad':'ok');
+    else if(S.auto)show(`Live: ${lt} · next in ${mmss((S.next_at||S.now)-S.now)}`+(RUNNING?` · ${RUNNING.name} running`+(RUNNING.eta?`, its data ≈ ${hhmm(RUNNING.eta)}`:''):''),L&&!L.ok?'bad':'ok');
     else show(`Auto-pull off: ${lt} · click Pull now for new data`,L&&!L.ok?'bad':'off');
     if(L&&lastWhen!==null&&L.when!==lastWhen&&L.build_rc===0&&!pz.checked){show(st.textContent+' · reloading','ok');setTimeout(()=>location.reload(),1500)}
     lastWhen=L?L.when:lastWhen===null?0:lastWhen}

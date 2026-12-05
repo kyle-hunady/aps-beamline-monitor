@@ -168,7 +168,7 @@ STATE = {"auto": True, "every_s": 300, "busy": None, "busy_since": None, "last":
 def _log(msg: str):
     line = time.strftime("%Y-%m-%d %H:%M:%S ") + msg
     try:
-        if sys.stderr:
+        if sys.stderr and getattr(sys.stderr, "name", "") != str(LOGFILE):   # pythonw: stderr IS the log file
             sys.stderr.write(line + "\n")
     except Exception:
         pass
