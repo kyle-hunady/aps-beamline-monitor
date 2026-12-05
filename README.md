@@ -1,7 +1,8 @@
 # APS beamline monitor
 
-Live view of an APS beamtime's data on your own laptop. Every 5 minutes it copies new files from APS Data
-Management over Globus (read-only at APS) and rebuilds a self-refreshing HTML viewer. The viewer plots MDA
+Live view of an APS beamtime's data on your own laptop. **Double-click `launchers/aps_3id_viewer.bat`**: a
+background server (no console window) opens the viewer, copies new files from APS Data Management over Globus
+every 5 minutes (read-only at APS; checkbox and interval in the page header) and rebuilds the page. The viewer plots MDA
 scans (pick any X/Y, log-y, divide by a monitor), shows images and text files, and has a **Pull now** button
 for an immediate pull.
 
@@ -16,9 +17,10 @@ the per-collection consent, Globus Connect Personal, and your local settings fil
 |---|---|
 | `hpc_monitor/aps/aps_dm.py` | Globus CLI wrapper: `status`, `runs`, `find`, `tree`, `new`, `pull`, `sync`, `selftest`. **Read-only at APS by construction**: `selftest` fails if a write verb (mkdir, rename, delete) appears in the file. |
 | `hpc_monitor/aps/aps_viewer.py` | Builds `results_archive/aps/3id/viewer.html` from everything pulled. Needs numpy. |
-| `hpc_monitor/aps/aps_viewer_server.py` | Serves the viewer on `http://127.0.0.1:8820/viewer.html` (localhost only) and runs **Pull now** (`POST /api/pull`). |
+| `hpc_monitor/aps/aps_viewer_server.py` | The background server: serves `http://127.0.0.1:8820/viewer.html` (localhost only), auto-pulls every N min, runs **Pull now**. API: `GET /api/state`, `POST /api/pull`, `POST /api/auto?on=&every=`, `POST /api/stop`. Log: `results_archive/aps/viewer_server.log`. |
 | `hpc_monitor/aps/nrs_io.py` | Pure-Python MDA (EPICS sscan, XDR) reader. `python nrs_io.py file.mda` lists the channels. |
-| `launchers/aps_3id_pull.bat` | Double-click: starts the server, then pulls and rebuilds every 5 min. `aps_3id_pull.bat once` = one pass. |
+| `launchers/aps_3id_viewer.bat` | **The one launcher.** Starts the server hidden (pythonw) and opens the page; if it is already running it just opens the page. Stop it with "stop server" in the page header. |
+| `launchers/aps_3id_pull.bat` | Retired console loop; now just calls `aps_3id_viewer.bat`. |
 | `records/channel_names.csv` | PV → readable name and role for the 3-ID-B channels. Edit freely. |
 | `records/scan_notes.csv` | Your per-scan notes (sample, pressure, T). Header only here; fill it during your beamtime. |
 

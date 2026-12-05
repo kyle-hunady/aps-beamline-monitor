@@ -409,17 +409,24 @@ select{max-width:340px;background:var(--bg);color:var(--fg);border:1px solid var
 table{border-collapse:collapse;font-size:12.5px}td,th{border:1px solid var(--line);padding:2px 6px;text-align:right}
 th{position:sticky;top:0;background:var(--bg)}pre{white-space:pre-wrap;font-size:12.5px;border:1px solid var(--line);padding:8px}
 img{max-width:100%;border:1px solid var(--line)}#plot{width:100%;height:440px}details{margin:8px 0}
+#pullbar{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}#pullnow{font-weight:600;padding:3px 12px}
+.pst{padding:2px 9px;border-radius:10px;font-size:13px}.pst.ok{background:#e6f4ea;color:#1e6b34}.pst.busy{background:#e8f0fe;color:#1a4fa0}
+.pst.bad{background:#fdecea;color:#a1261b}.pst.off{background:#eeeeee;color:#444}
 @media (max-width:760px){main{grid-template-columns:1fr;height:auto}nav{max-height:35vh;border-right:0;border-bottom:1px solid var(--line)}}
 </style></head><body>
-<header><h1>APS 3-ID data: __TITLE__</h1><span class="mut">__TRANSFER__</span><span id="stale"></span>
-<span class="mut">page built __BUILT__ · <span id="cd"></span> · <label><input type="checkbox" id="pause"> pause refresh</label></span>
-<button id="pullnow" title="Pull new files from APS now and rebuild this page (needs the served copy, http://127.0.0.1:8820/viewer.html)">Pull now</button><span id="pullmsg" class="mut"></span></header>
+<header><h1>APS 3-ID data: __TITLE__</h1><span class="mut" id="xfer">__TRANSFER__</span><span id="stale"></span>
+<span id="pullbar"><button id="pullnow" title="Copy new files from APS now and rebuild this page">Pull now</button>
+<label title="The viewer server pulls from APS on its own at this interval (no console window needed)"><input type="checkbox" id="autopull"> auto-pull every
+<select id="every"><option value="120">2</option><option value="300">5</option><option value="600">10</option><option value="900">15</option></select> min</label>
+<span id="pullstate"></span> <a href="#" id="stopsrv" class="mut" title="Stop the background viewer server (and auto-pull). Restart it from the Desktop: APS 3-ID Viewer">stop server</a></span>
+<span class="mut">page built __BUILT__ · <span id="cd"></span> · <label><input type="checkbox" id="pause"> pause page reload</label></span></header>
 <main><nav id="nav"></nav><section id="view"><p class="mut">Pick a file on the left.</p></section></main>
 <script>
 const FILES=__DATA__, MON=__MON__, REFRESH=__REFRESH__, LASTPULL=__LASTPULL__, BUILT=__BUILTMS__;
 // polling health: the page reloads itself, but only the pull loop brings NEW scans. Say loudly when it has stopped.
-function staleCheck(){const now=Date.now(),pull=(now-LASTPULL)/6e4,built=(now-BUILT)/6e4,el=document.getElementById('stale');
-  const why=built>12?`page not rebuilt for ${built.toFixed(0)} min: the "APS 3-ID Pull" window is not running`:
+function staleCheck(){if(location.protocol.startsWith('http'))return;   // served copy: the status line (pullstate) says it
+  const now=Date.now(),pull=(now-LASTPULL)/6e4,built=(now-BUILT)/6e4,el=document.getElementById('stale');
+  const why=built>12?`page not rebuilt for ${built.toFixed(0)} min: the viewer server is not running (Desktop: APS 3-ID Viewer)`:
     pull>12?`no successful pull for ${pull.toFixed(0)} min: Globus Connect Personal stopped or the pull is failing (see the pull window)`:'';
   el.textContent=why?'⚠ NOT POLLING: '+why:'';}
 staleCheck();setInterval(staleCheck,30000);
@@ -803,16 +810,33 @@ window.addEventListener('hashchange',pick);
 pick();
 document.body.setAttribute('data-'+'rendered',String(document.querySelectorAll('nav a').length));   // render_guard looks for this
 const pz=document.getElementById('pause');pz.checked=LS.get('pause',false);pz.onchange=()=>LS.set('pause',pz.checked);
-// "Pull now": one pass of the pull loop (Globus sync + rebuild) run by aps_viewer_server.py, POST /api/pull.
-(function(){const b=document.getElementById('pullnow'),m=document.getElementById('pullmsg');
-  if(!location.protocol.startsWith('http')){b.disabled=true;m.textContent=' (open http://127.0.0.1:8820/viewer.html to pull from here)';return}
-  b.onclick=async()=>{b.disabled=true;const t0=Date.now();m.textContent=' pulling from APS...';
-    const tk=setInterval(()=>{m.textContent=` pulling from APS... ${Math.round((Date.now()-t0)/1000)} s`},1000);
-    try{const r=await fetch('/api/pull',{method:'POST'});const d=await r.json();clearInterval(tk);
-      const info=(d.lines||[]).join(' | ');m.textContent=' '+(d.message||d.error||'done')+(info?': '+info:'')+` (${d.seconds||'?'} s)`;
-      m.title=(d.lines||[]).concat(d.build_tail||[]).join('\n');
-      if(d.build_rc===0){m.textContent+=' · reloading';setTimeout(()=>location.reload(),2000)}else{b.disabled=false}}
-    catch(ex){clearInterval(tk);m.textContent=' pull failed: '+ex+' (is the "APS viewer server" window running?)';b.disabled=false}};})();
+// Pull bar: Pull now + auto-pull, both run by the background viewer server (aps_viewer_server.py): POST /api/pull,
+// POST /api/auto?on=&every=, GET /api/state every 3 s for the status line. One status line says what is happening.
+(function(){const $=id=>document.getElementById(id),b=$('pullnow'),ap=$('autopull'),ev=$('every'),st=$('pullstate');
+  const hm=t=>new Date(t*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+  const mmss=s=>{s=Math.max(0,Math.round(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+  const show=(txt,cls)=>{st.textContent=txt;st.className='pst '+(cls||'')};
+  if(!location.protocol.startsWith('http')){b.disabled=ap.disabled=ev.disabled=true;$('stopsrv').style.display='none';
+    show('Opened as a file: pulling needs the served copy. Double-click APS 3-ID Viewer on the Desktop.','bad');return}
+  let S=null,lastWhen=null;
+  async function poll(){try{const r=await fetch('/api/state',{cache:'no-store'});S=await r.json();render()}
+    catch(ex){S=null;b.disabled=ap.disabled=ev.disabled=true;show('Viewer server not running: nothing is pulling. Double-click APS 3-ID Viewer on the Desktop.','bad')}}
+  function render(){if(!S)return;$('xfer').style.display='none';b.disabled=!!S.busy;ap.disabled=ev.disabled=false;ap.checked=!!S.auto;
+    if(document.activeElement!==ev)ev.value=String(S.every_s);
+    const L=S.last,lt=L?`last pull ${hm(L.when)}: `+(L.ok?(L.new_files===0?'nothing new':L.new_files==null?'done':`${L.new_files} new file${L.new_files==1?'':'s'}`):'FAILED ('+(L.message||L.error||'?')+')'):'no pull yet';
+    if(L)st.title=[L.message].concat(L.lines||[],L.build_tail||[]).join('\n');
+    if(S.busy)show(`Pulling from APS... ${mmss(S.now-S.busy_since)} (${S.busy==='auto'?'auto':'Pull now'})`,'busy');
+    else if(S.auto)show(`Live: ${lt} · next in ${mmss((S.next_at||S.now)-S.now)}`,L&&!L.ok?'bad':'ok');
+    else show(`Auto-pull off: ${lt} · click Pull now for new data`,L&&!L.ok?'bad':'off');
+    if(L&&lastWhen!==null&&L.when!==lastWhen&&L.build_rc===0&&!pz.checked){show(st.textContent+' · reloading','ok');setTimeout(()=>location.reload(),1500)}
+    lastWhen=L?L.when:lastWhen===null?0:lastWhen}
+  b.onclick=async()=>{b.disabled=true;show('Pulling from APS... 0:00 (Pull now)','busy');
+    try{const r=await fetch('/api/pull',{method:'POST'});const d=await r.json();if(!d.ok&&d.error)show(d.error,'bad');poll()}
+    catch(ex){show('Pull failed: '+ex,'bad');b.disabled=false}};
+  const setAuto=()=>fetch(`/api/auto?on=${ap.checked?1:0}&every=${ev.value}`,{method:'POST'}).then(poll);
+  ap.onchange=setAuto;ev.onchange=setAuto;
+  $('stopsrv').onclick=e=>{e.preventDefault();if(confirm('Stop the viewer server? Auto-pull and Pull now stop until you double-click APS 3-ID Viewer again.'))fetch('/api/stop',{method:'POST'}).then(()=>setTimeout(poll,1500))};
+  poll();setInterval(poll,3000);})();
 // Refresh WITHOUT going blank: every REFRESH s load the tiny stamp file the build writes LAST. Reload only when it
 // names a newer build; if the stamp cannot be read (file busy), keep this page and try again next time. A blind
 // location.reload() that hits a busy file shows the browser's error page, which has no script to recover from.

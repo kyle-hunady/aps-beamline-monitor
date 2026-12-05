@@ -159,14 +159,70 @@ if not GPY.exists():
     GPY = Path(sys.executable)                                    # then this python needs globus-cli
 
 
-def run_pull() -> tuple[dict, int]:
+SETTINGS = REPO / "results_archive" / "aps" / "viewer_settings.json"   # remembers auto-pull on/off + interval
+LOGFILE = REPO / "results_archive" / "aps" / "viewer_server.log"
+STATE = {"auto": True, "every_s": 300, "busy": None, "busy_since": None, "last": None, "next_at": None,
+         "started": time.time()}
+
+
+def _log(msg: str):
+    line = time.strftime("%Y-%m-%d %H:%M:%S ") + msg
+    try:
+        if sys.stderr:
+            sys.stderr.write(line + "\n")
+    except Exception:
+        pass
+    try:
+        with LOGFILE.open("a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+
+
+def dt_utc(t: float) -> str:
+    import datetime as _dt
+    return _dt.datetime.fromtimestamp(t, _dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def _load_settings():
+    try:
+        d = json.loads(SETTINGS.read_text(encoding="utf-8"))
+        STATE["auto"] = bool(d.get("auto", True))
+        STATE["every_s"] = max(60, int(d.get("every_s", 300)))
+    except Exception:
+        pass
+
+
+def _save_settings():
+    try:
+        SETTINGS.write_text(json.dumps({"auto": STATE["auto"], "every_s": STATE["every_s"]}), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def auto_loop():
+    """Background auto-pull (replaces the old console loop window): one pull every STATE['every_s'] while auto is on.
+    A manual 'Pull now' resets the timer; a pull already running is never doubled (PULL_LOCK)."""
+    STATE["next_at"] = time.time() + 3                   # first pull right after start-up
+    while True:
+        time.sleep(2)
+        if STATE["auto"] and STATE["next_at"] and time.time() >= STATE["next_at"] and not PULL_LOCK.locked():
+            try:
+                run_pull("auto")
+            except Exception:
+                traceback.print_exc()
+            STATE["next_at"] = time.time() + STATE["every_s"]
+
+
+def run_pull(source: str = "button") -> tuple[dict, int]:
     """The viewer's "Pull now" button: the same two steps as one pass of launchers/aps_3id_pull.bat
     (aps_dm.py sync, then aps_viewer.py rebuild). If the pull loop's own transfer is in flight, Globus answers
     "Conflict"; that is reported, and the rebuild still runs so the page shows whatever has landed."""
     import os
     import subprocess
     if not PULL_LOCK.acquire(timeout=1):
-        return {"ok": False, "error": "a pull from this button is already running"}, 409
+        return {"ok": False, "error": "a pull is already running (see the status line)"}, 409
+    STATE["busy"], STATE["busy_since"] = source, time.time()
     try:
         t0 = time.time()
         exp = os.environ.get("APS_EXP", "/2026-3/Fultz-202612")
@@ -197,17 +253,33 @@ def run_pull() -> tuple[dict, int]:
         ok_pull = s.returncode == 0
         if waited is not None:
             ok_pull = waited.get("status") == "SUCCEEDED"
-            msg = (f"the pull loop was already transferring; it finished: {waited.get('status')}, "
+            msg = (f"another copy of this pull was already transferring; it finished: {waited.get('status')}, "
                    f"{waited.get('files', '?')} new/changed file(s)")
             lines = []
         elif "Conflict" in (s.stdout + s.stderr):
-            msg = "the pull loop's transfer is still running after 3 min; the page updates when it lands"
+            msg = "another transfer of the same files is still running after 3 min (an old pull window?); the page updates when it lands"
             lines = []
-        sys.stderr.write(f"[server] manual pull rc={s.returncode} rebuild rc={b.returncode} {time.time() - t0:.0f} s\n")
-        return {"ok": ok_pull and b.returncode == 0, "pull_rc": s.returncode, "build_rc": b.returncode,
-                "message": msg, "lines": (lines or out)[-8:], "build_tail": (b.stdout + b.stderr).strip().splitlines()[-3:],
-                "seconds": round(time.time() - t0, 1)}, 200
+        nfiles = 0 if any("nothing new" in ln for ln in out) else None
+        if waited is not None:
+            nfiles = waited.get("files")
+        elif s.returncode == 0 and nfiles is None:
+            try:
+                last = json.loads(tlog.read_text(encoding="utf-8").strip().splitlines()[-1])
+                if last.get("utc", "") >= dt_utc(t0):
+                    nfiles = last.get("files")
+            except Exception:
+                pass
+        _log(f"{source} pull rc={s.returncode} rebuild rc={b.returncode} files={nfiles} {time.time() - t0:.0f} s")
+        res = {"ok": ok_pull and b.returncode == 0, "pull_rc": s.returncode, "build_rc": b.returncode, "source": source,
+               "message": msg, "new_files": nfiles, "lines": (lines or out)[-8:],
+               "build_tail": (b.stdout + b.stderr).strip().splitlines()[-3:], "seconds": round(time.time() - t0, 1),
+               "when": time.time()}
+        STATE["last"] = res
+        if source == "button":
+            STATE["next_at"] = time.time() + STATE["every_s"]
+        return res, 200
     finally:
+        STATE["busy"], STATE["busy_since"] = None, None
         PULL_LOCK.release()
 
 
@@ -220,13 +292,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
     def log_message(self, fmt, *args):
-        if "/api/" in (self.path or ""):
+        if "/api/" in (self.path or "") and not any(k in self.path for k in ("/api/state", "/api/ping")):
             sys.stderr.write("[server] " + fmt % args + "\n")
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         if u.path == "/api/ping":
             return self._json({"ok": True})
+        if u.path == "/api/state":
+            st = dict(STATE)
+            st["now"] = time.time()
+            return self._json(st)
         if u.path != "/api/dos":
             return super().do_GET()
         qs = urllib.parse.parse_qs(u.query)
@@ -247,10 +323,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json({"ok": False, "error": f"{type(ex).__name__}: {ex}"}, 500)
 
     def do_POST(self):
-        if urllib.parse.urlparse(self.path).path != "/api/pull":
+        u = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(u.query)
+        if u.path == "/api/auto":                      # ?on=0|1&every=<s>
+            if "on" in qs:
+                STATE["auto"] = qs["on"][0] in ("1", "true", "on")
+            if "every" in qs:
+                STATE["every_s"] = max(60, int(float(qs["every"][0])))
+            STATE["next_at"] = time.time() + (3 if STATE["auto"] else STATE["every_s"])
+            _save_settings()
+            _log(f"auto-pull {'ON' if STATE['auto'] else 'OFF'} every {STATE['every_s']} s")
+            return self._json({"ok": True, "auto": STATE["auto"], "every_s": STATE["every_s"]})
+        if u.path == "/api/stop":
+            _log("stop requested from the page")
+            threading.Thread(target=lambda: (time.sleep(0.5), os._exit(0)), daemon=True).start()
+            return self._json({"ok": True})
+        if u.path != "/api/pull":
             return self._json({"ok": False, "error": "unknown endpoint"}, 404)
         try:
-            return self._json(*run_pull())
+            return self._json(*run_pull("button"))
         except Exception as ex:   # report, never crash the server
             traceback.print_exc()
             return self._json({"ok": False, "error": f"{type(ex).__name__}: {ex}"}, 500)
@@ -267,14 +358,34 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--port", type=int, default=8820)
+    ap.add_argument("--open", action="store_true", help="open the viewer in the browser (also when already running)")
+    ap.add_argument("--no-auto", action="store_true", help="never auto-pull (Pull now only)")
     ap.add_argument("--test", default="", help="run the DOS on these scans and print a summary, e.g. 33,34,35")
     a = ap.parse_args(argv)
     if a.test:
         d = run_dos([int(x) for x in a.test.split(",")])
         print(json.dumps({k: d[k] for k in ("seconds", "scans", "obs", "counts", "checks")}, indent=1, default=float))
         return 0
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
-    print(f"[server] APS viewer + phonon DOS at http://127.0.0.1:{a.port}/viewer.html  (Ctrl-C to stop)")
+    url = f"http://127.0.0.1:{a.port}/viewer.html"
+    if sys.stdout is None or sys.stderr is None:          # pythonw (no console): log to a file instead
+        f = open(LOGFILE, "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stdout or f
+        sys.stderr = sys.stderr or f
+    try:
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+    except OSError:                                      # already running: just show the page
+        if a.open:
+            import webbrowser
+            webbrowser.open(url)
+        print(f"[server] already running at {url}")
+        return 0
+    _load_settings()
+    if not a.no_auto:
+        threading.Thread(target=auto_loop, daemon=True).start()
+    _log(f"server up at {url}; auto-pull {'ON' if STATE['auto'] and not a.no_auto else 'OFF'} every {STATE['every_s']} s")
+    if a.open:
+        import webbrowser
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
