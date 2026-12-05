@@ -593,9 +593,9 @@ function sumCurves(ds,norm){
   // bin width = a low quantile of the spacing between distinct x values (energy: the 0.83 meV HR quantum)
   const gaps=ds.flatMap(d=>{const u=[...new Set(d.x.map(v=>+v.toFixed(4)))].sort((a,b)=>a-b);return u.slice(1).map((v,i)=>v-u[i]).filter(g=>g>1e-6)}).sort((a,b)=>a-b);
   const w=gaps.length?gaps[Math.floor(gaps.length*0.25)]:1,B={};
-  ds.forEach(d=>d.x.forEach((x,i)=>{const k=Math.round(x/w),b=B[k]=B[k]||{c:0,t:0,ic:0};b.c+=d.c[i];b.t+=d.t[i];b.ic+=d.ic?d.ic[i]:0}));
+  ds.forEach(d=>d.x.forEach((x,i)=>{const k=Math.round(x/w),b=B[k]=B[k]||{c:0,t:0,ic:0,n:0};b.n++;b.c+=d.c[i];b.t+=d.t[i];b.ic+=d.ic?d.ic[i]:0}));
   const ks=Object.keys(B).map(Number).sort((a,b)=>a-b);
-  const s={nm:'sum of '+ds.length,isE:ds[0].isE,aligned:ds[0].aligned,x:ks.map(k=>k*w),c:ks.map(k=>B[k].c),t:ks.map(k=>B[k].t),ic:ks.map(k=>B[k].ic),xlab:ds[0].xlab,bin:w};
+  const s={nm:'sum of '+ds.length+' scans',isE:ds[0].isE,aligned:ds[0].aligned,x:ks.map(k=>k*w),c:ks.map(k=>B[k].c),t:ks.map(k=>B[k].t),ic:ks.map(k=>B[k].ic),n:ks.map(k=>B[k].n),xlab:ds[0].xlab,bin:w};
   return curve(s,norm)}
 // Gaussian + flat background, weighted least squares; grid search on (centre, sigma) with A, b solved exactly
 function gfit(x,y,e){
@@ -715,12 +715,16 @@ function multi(){
   if(!window.Plotly){document.getElementById('mplot').innerHTML='<p class="mut">Plotly did not load (offline?).</p>';return}
   const dark=matchMedia('(prefers-color-scheme: dark)').matches,fg=dark?'#e6e6e6':'#1d1d1f',grid=dark?'#333':'#e5e5e5';
   const pal=['#1a5fb4','#c64600','#26a269','#9141ac','#e5a50a','#3584e4','#a51d2d','#2ec27e','#63452c','#813d9c'];
-  const tr=curves.map((d,k)=>({x:d.x,y:d.y,error_y:{type:'data',array:d.e,visible:true,thickness:1,width:0,color:pal[k%pal.length]},name:d.nm+(d.bin?` (bin ${d.bin.toPrecision(3)})`:''),
-    mode:'lines+markers',marker:{size:4,color:pal[k%pal.length]},line:{width:1,color:pal[k%pal.length]},hovertemplate:'%{x:.5g}<br>%{y:.4g}<extra>'+esc(d.nm)+'</extra>'}));
+  const tr=curves.map((d,k)=>({x:d.x,y:d.y,error_y:{type:'data',array:d.e,visible:true,thickness:1,width:0,color:pal[k%pal.length]},name:d.nm+(d.bin?`: Σcounts / Σtime per ${d.bin.toPrecision(3)}${d.isE?' meV':''} bin`:''),customdata:d.c.map((c,i)=>[c,d.t[i],d.n?d.n[i]:1]),
+    mode:'lines+markers',marker:{size:4,color:pal[k%pal.length]},line:{width:1,color:pal[k%pal.length]},hovertemplate:'%{x:.5g}<br>%{y:.4g}<br>%{customdata[0]:.0f} counts in %{customdata[1]:.0f} s'+(d.bin?' (%{customdata[2]} points)':'')+'<extra>'+esc(d.nm)+'</extra>'}));
   const lay={margin:{l:65,r:10,t:10,b:50},paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',font:{color:fg},dragmode:'zoom',
-    xaxis:{title:curves[0].xlab,gridcolor:grid},yaxis:{type:st.logy?'log':'linear',title:esc(nickOf(st.pv))+', '+NORMS[st.norm].lab,gridcolor:grid},legend:{orientation:'h',y:1.08}};
+    xaxis:{title:curves[0].xlab,gridcolor:grid},yaxis:{type:st.logy?'log':'linear',title:esc(nickOf(st.pv))+', '+(curves[0].bin&&st.norm==='rate'?'Σcounts / Σtime (counts/s)':curves[0].bin&&st.norm==='counts'?'Σcounts':NORMS[st.norm].lab),gridcolor:grid},legend:{orientation:'h',y:1.08}};
   const xkey='multi_xr_'+motors.join('|')+(allE&&st.align?'|al':''),xr0=LS.get(xkey,null);if(xr0)lay.xaxis.range=xr0;
   Plotly.react('mplot',tr,lay,{responsive:true,displaylogo:false,scrollZoom:true});
+  {const c0=curves[0],nt=document.getElementById('msumnote')||document.getElementById('mplot').insertAdjacentElement('afterend',Object.assign(document.createElement('p'),{id:'msumnote',className:'mut'}));
+   if(c0.bin){const tt=c0.t.filter(v=>v>0),lo=Math.min(...tt),hi=Math.max(...tt);
+     nt.innerHTML=`<b>How the sum is made:</b> every point of every scan that falls in a ${c0.bin.toPrecision(3)}${c0.isE?' meV':''} bin adds its counts and its live time to that bin; the plotted ${st.norm==='rate'?'rate is Σcounts ÷ Σtime':st.norm==='ic1'?'value is Σcounts ÷ ΣIC1 × 10⁶':'value is Σcounts'}. Live time per bin here ranges ${lo.toFixed(0)}–${hi.toFixed(0)} s (scans with a finer step put two points in some bins), which changes the error bar, not the rate. Hover a point for its counts and seconds.`}
+   else nt.innerHTML=''}
   const fmt=(v,p=4)=>v==null||!isFinite(v)?'-':(+v.toPrecision(p)).toString();
   const table=(lo,hi)=>{const unit=curves[0].isE?'meV':'';
     const rows=curves.map(d=>[d,winStats(d,lo,hi)]).filter(r=>r[1]);
