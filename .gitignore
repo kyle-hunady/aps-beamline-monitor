@@ -1,0 +1,18 @@
+# beamtime data: unpublished, never commit
+results_archive/
+*.mda
+*.h5
+*.hdf5
+
+# personal settings and anything credential-shaped
+launchers/local_settings.bat
+*.env
+.env*
+*pass*.txt
+*token*
+storage.db
+
+__pycache__/
+*.pyc
+.vscode/
+.idea/
