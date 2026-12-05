@@ -53,7 +53,7 @@ They are the maintainer's, and changing them breaks the maintainer's setup the n
 
 1. Check auth: `python hpc_monitor\aps\aps_dm.py status` (exit 0 = ready; exit 3 = login, consent or GCP not
    ready, and it prints what to run).
-2. Double-click `launchersps_3id_viewer.bat`. No console window appears: a background server starts and the
+2. Double-click `launchers\aps_3id_viewer.bat`. No console window appears: a background server starts and the
    browser opens `http://127.0.0.1:8820/viewer.html`.
 3. The header shows what is happening: **Pull now** (immediate pull), **auto-pull every N min** (on by default,
    remembered), and a status line (`Live: last pull 16:09: nothing new · next in 4:12`, `Pulling from APS...`, or a
