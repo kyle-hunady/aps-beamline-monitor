@@ -529,9 +529,13 @@ function trends(){
   <div class="ctl" style="display:block;line-height:2">${box}</div>
   <div class="ctl"><label>show <select id="twin"><option value="all">whole run</option><option value="12">last 12 h</option><option value="3">last 3 h</option><option value="1">last 1 h</option></select></label>
   <label>style <select id="tmode"><option value="markers">points</option><option value="lines+markers">points + lines</option></select></label>
+  <label title="Shade the time span of scans as transparent bands on every panel. Select scans with the checkboxes in the file list.">shade
+  <select id="tshade"><option value="selected">selected scans (${MSEL.size})</option><option value="all">every scan (alternating)</option><option value="none">nothing</option></select></label>
   <a href="#" id="tcsv">download these as CSV</a></div>
   <div id="trend" style="width:100%"></div>`;
-  document.getElementById('twin').value=win;document.getElementById('tmode').value=mode;
+  const shade=LS.get('trend_shade','selected');
+  document.getElementById('twin').value=win;document.getElementById('tmode').value=mode;document.getElementById('tshade').value=shade;
+  document.getElementById('tshade').onchange=e=>{LS.set('trend_shade',e.target.value);trends()};
   document.querySelectorAll('.tk').forEach(c=>c.onchange=()=>{LS.set('trend_sel',[...document.querySelectorAll('.tk:checked')].map(x=>x.value));trends()});
   document.getElementById('twin').onchange=e=>{LS.set('trend_win',e.target.value);trends()};
   document.getElementById('tmode').onchange=e=>{LS.set('trend_mode',e.target.value);trends()};
@@ -550,6 +554,15 @@ function trends(){
   sel.forEach((k,j)=>{const top=1-j*(h+gap);lay[j?'yaxis'+(j+1):'yaxis']={domain:[Math.max(0,top-h),top],gridcolor:grid,
     title:{text:trendLabel(k).replace(/, /,'<br>'),font:{size:11,color:pal[j%pal.length]}}}});
   tr.forEach(t=>t.xaxis='x');
+  // transparent bands = time span of each shaded scan (first to last logged point), on all panels (yref paper)
+  const span={};ix.forEach(i=>{const k=MON.scan[i],t=MON.t[i];const r=span[k]=span[k]||[t,t];if(t<r[0])r[0]=t;if(t>r[1])r[1]=t});
+  const selNm=new Set(FILES.filter(f=>MSEL.has(f.rel)).map(scanNm));
+  const keys=Object.keys(span).sort((a,b)=>span[a][0]-span[b][0]).filter(k=>shade==='all'||(shade==='selected'&&selNm.has(k)));
+  lay.shapes=keys.map((k,j)=>({type:'rect',xref:'x',yref:'paper',x0:new Date(span[k][0]),x1:new Date(span[k][1]),y0:0,y1:1,layer:'below',line:{width:shade==='all'?0:0.6,color:'rgba(229,165,10,0.6)'},
+    fillcolor:shade==='all'?(j%2?'rgba(53,132,228,0.10)':'rgba(229,165,10,0.12)'):'rgba(229,165,10,0.15)'}));
+  lay.annotations=keys.length<=40?keys.map(k=>({x:new Date((span[k][0]+span[k][1])/2),xref:'x',yref:'paper',y:1,yanchor:'bottom',showarrow:false,
+    text:k.replace(/^scan_0*/,''),font:{size:10,color:fg}})):[];
+  if(keys.length)lay.margin.t=22;
   document.getElementById('trend').style.height=lay.height+'px';
   Plotly.react('trend',tr,lay,{responsive:true,displaylogo:false,scrollZoom:true});
 }
