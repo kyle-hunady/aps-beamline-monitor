@@ -48,7 +48,7 @@ def _num(x):
         return None
 
 
-def run_dos(nums: list[int], P: float = 0.0, T: float = 300.0, fwhm: float = 1.1) -> dict:
+def run_dos(nums: list[int], P: float = 0.0, T: float = 300.0, fwhm: float = 1.1, nbin: int = 1) -> dict:
     import numpy as np
     import euptp_combine_scans as CS
     import nrs_live as NL
@@ -58,6 +58,32 @@ def run_dos(nums: list[int], P: float = 0.0, T: float = 300.0, fwhm: float = 1.1
     if not scans:
         raise ValueError("none of the selected scans is an energy scan with >= 3 points")
     q, rows, ic1_rate = CS.combine(scans)
+    nbin = max(1, int(nbin))
+    res_note = ""
+    if nbin > 1:
+        # Resolution must be measured BEFORE binning: on 1.66+ meV bins the forward-APD peak is one point wide and
+        # its half-max width reads 0. Measure it on the native grid, then add the boxcar (FWHM w*2.355/sqrt(12)).
+        E0 = np.array([r["E"] for r in rows]); n0 = np.array([r["s6"] * r["f"] for r in rows])
+        res0, src0 = NL.resolution_from_nfs(E0, n0, fwhm)
+        w = nbin * q; fw_box = w * 2.355 / math.sqrt(12)
+        fwhm = float(math.sqrt(res0.fwhm ** 2 + fw_box ** 2))
+        res_note = (f"Resolution: {res0.fwhm:.2f} meV FWHM {src0} on the native grid, broadened by the {w:.2f} meV bin "
+                    f"(boxcar {fw_box:.2f} meV) to {fwhm:.2f} meV, used as a Gaussian. ")
+        # Bin nearby points: merge nbin neighbouring HR quanta (odd nbin -> groups centred on the elastic quantum 0).
+        # Raw counts, NFS counts and time add; the flux factor becomes the count-weighted one, so C = s8*f stays sum(s8_i*f_i).
+        groups = {}
+        for r in rows:
+            n = int(round(r["E"] / q))
+            groups.setdefault((n + nbin // 2) // nbin, []).append(r)
+        merged = []
+        for g in sorted(groups):
+            rs = groups[g]
+            s8 = sum(r["s8"] for r in rs)
+            cf = sum(r["s8"] * r["f"] for r in rs)
+            fw = (cf / s8) if s8 > 0 else sum(r["f"] for r in rs) / len(rs)
+            merged.append({"E": g * nbin * q, "s8": s8, "s6": sum(r["s6"] for r in rs), "t": sum(r["t"] for r in rs),
+                           "ic1": sum(r.get("ic1", 0) for r in rs), "f": fw})
+        rows = merged
     E = np.array([r["E"] for r in rows])
     C = np.array([r["s8"] * r["f"] for r in rows])            # S8 counts, flux-normalised to the mean IC1
     sig = np.array([math.sqrt(max(r["s8"], 1.0)) * r["f"] for r in rows])
@@ -71,9 +97,9 @@ def run_dos(nums: list[int], P: float = 0.0, T: float = 300.0, fwhm: float = 1.1
     # MAIN = route 'phox' (normalisation correction FIXED at 0, Poisson-bootstrap errors). CHECK = route 'phoenix'
     # (nrs_live's default since 12-04, norm_corr FITTED). At live-beamtime counts the fitted correction runs away
     # (scans 33-38: +25 %/100 meV, f_LM -> 0, <E> < 0), so the fixed one is the honest quick look. Both are shown.
-    r = NL.analyse(None, P, "powder", "EuPtP", T, fwhm, route="phox", presummed=(E, C, nfs, dict(align)), legacy=False)
+    r = NL.analyse(None, P, "powder", "EuPtP", T, fwhm, route="phox", presummed=(E, C, nfs if nbin == 1 else None, dict(align)), legacy=False)
     try:
-        rp = NL.analyse(None, P, "powder", "EuPtP", T, fwhm, route="phoenix", presummed=(E, C, nfs, dict(align)), legacy=False)
+        rp = NL.analyse(None, P, "powder", "EuPtP", T, fwhm, route="phoenix", presummed=(E, C, nfs if nbin == 1 else None, dict(align)), legacy=False)
         chk = {k: {"v": _num(rp["obs"].get(k)), "e": _num(rp["err"].get(k))} for k in ("f_LM", "E_mean_meV", "F_N_m")}
         chk["norm_corr_pct_per_100meV"] = {"v": _num(rp["obs"].get("norm_corr_pct_per_100meV")), "e": None}
     except Exception as ex:
@@ -94,6 +120,8 @@ def run_dos(nums: list[int], P: float = 0.0, T: float = 300.0, fwhm: float = 1.1
             "elastic (no-phonon) forward beam, so its peak is the instrument resolution. Caution: S6 includes the Eu₂O₃ film in the beam."},
         {"title": "2. Energy axis and alignment", "text":
             f"The HR monochromator energy moves in steps of {q:.3f} meV, so points are grouped by recorded step, not by set point. "
+            + (f"Then every {nbin} neighbouring steps are merged into one {nbin * q:.2f} meV bin (counts and time added), as requested: "
+               "fewer, less noisy points, at the cost of energy resolution. " + res_note if nbin > 1 else "") +
             f"Each scan is shifted by whole steps so its elastic peak sits at 0 (shifts: "
             + ", ".join(f"{s['num']}: {s['used_shift']:+d}" for s in scans) + " steps). "
             f"Counts and time are summed per step, and every bin is rescaled to the mean IC1 ({ic1_rate / 1e3:.1f} kHz) so flux drifts cancel."},
@@ -141,7 +169,7 @@ def run_dos(nums: list[int], P: float = 0.0, T: float = 300.0, fwhm: float = 1.1
                 f"{bg * n_far:.0f}. Keep counting; this is a statistics limit, not a fault of the sample or the code."})
     clean = lambda a: [None if (x is None or not math.isfinite(float(x))) else round(float(x), 6) for x in a]
     g_err = r.get("g_err")
-    return {"ok": True, "verdict": verdict, "check_route": chk, "net_inelastic": net, "seconds": round(time.time() - t0, 1), "scans": [s["num"] for s in scans], "P": P, "T": T,
+    return {"ok": True, "verdict": verdict, "check_route": chk, "net_inelastic": net, "seconds": round(time.time() - t0, 1), "bin_meV": round(nbin * q, 4), "nbin": nbin, "scans": [s["num"] for s in scans], "P": P, "T": T,
             "steps": steps, "checks": checks,
             "obs": {k: {"v": val(k)[0], "e": val(k)[1]} for k in
                     ("f_LM", "E_mean_meV", "F_N_m", "S_vib_kB_per_atom", "S_vib_kB_per_dof", "Cv_kB_per_atom", "T_LM_K") if k in o},
@@ -310,12 +338,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             nums = sorted({int(x) for x in qs.get("scans", [""])[0].split(",") if x.strip()})
             P = float(qs.get("P", ["0"])[0] or 0)
             T = float(qs.get("T", ["300"])[0] or 300)
+            nbin = int(float(qs.get("bin", ["1"])[0] or 1))
             if not nums:
                 raise ValueError("no scans given")
             if not LOCK.acquire(timeout=1):
                 return self._json({"ok": False, "error": "another DOS calculation is still running; try again in a minute"}, 409)
             try:
-                return self._json(run_dos(nums, P, T))
+                return self._json(run_dos(nums, P, T, nbin=nbin))
             finally:
                 LOCK.release()
         except Exception as ex:   # report, never crash the server

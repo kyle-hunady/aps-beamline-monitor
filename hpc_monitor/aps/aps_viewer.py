@@ -638,17 +638,22 @@ function dosPanel(sel){
   Takes a few seconds. The result is a <b>quick look</b>: it says so when the counts are too few to mean anything.</p>
   ${served?`<div class="ctl"><label>pressure (GPa) <input id="dosP" type="number" step="0.1" value="${P0}" style="width:70px" title="only picks which frozen DFT prediction is overlaid and the upper energy limit of the moments"></label>
   <label>T (K) <input id="dosT" type="number" value="300" style="width:60px"></label>
+  <label title="merge neighbouring HR steps into one point before the inversion: fewer, less noisy points, coarser energy resolution (the resolution used is broadened to match)">bin
+  <select id="dosbin">${[[1,'none (0.83 meV steps)'],[2,'2 steps = 1.66 meV'],[3,'3 steps = 2.49 meV'],[5,'5 steps = 4.15 meV']].map(([n,l])=>`<option value="${n}"${n===LS.get('dos_bin',1)?' selected':''}>${l}</option>`).join('')}</select></label>
   <button id="dosgo" style="padding:4px 12px;font-weight:600">Run phonon DOS on scans ${esc(nums.join(', '))}</button> <span id="dosst" class="mut"></span></div>`
   :`<p style="border-left:3px solid #c01c28;padding-left:8px">This copy is opened as a file, which cannot run the Python inversion. Open the served copy:
   <a href="http://127.0.0.1:8820/viewer.html#multi">http://127.0.0.1:8820/viewer.html</a>. The "APS 3-ID Pull" window starts its server; if the link does not load,
   run <code>python hpc_monitor\\aps\\aps_viewer_server.py</code> in the repo.</p>`}
   <div id="dosout"></div>`;
-  const last=LS.get('dos_last',null);if(last&&last.key===key)dosDraw(last.d);
+  const bsel=document.getElementById('dosbin'),kb=()=>key+'|b'+(bsel?bsel.value:1);
+  const last=LS.get('dos_last',null);if(last&&last.key===kb())dosDraw(last.d);
   if(!served)return;
-  document.getElementById('dosgo').onclick=async()=>{const st=document.getElementById('dosst');st.textContent='running the inversion…';
-    try{const r=await fetch(`/api/dos?scans=${key}&P=${+document.getElementById('dosP').value||0}&T=${+document.getElementById('dosT').value||300}`);
-      const d=await r.json();if(!d.ok)throw new Error(d.error||r.status);st.textContent=`done in ${d.seconds} s`;LS.set('dos_last',{key,d});dosDraw(d)}
-    catch(e){st.textContent='failed: '+e.message}};
+  bsel.onchange=()=>{LS.set('dos_bin',+bsel.value);const l=LS.get('dos_last',null);document.getElementById('dosout').innerHTML='';if(l&&l.key===kb())dosDraw(l.d)};
+  document.getElementById('dosgo').onclick=async()=>{const st=document.getElementById('dosst'),k=kb();st.textContent='running the inversion…';
+    const tb=document.getElementById('mdostop');if(tb)tb.disabled=true;
+    try{const r=await fetch(`/api/dos?scans=${key}&P=${+document.getElementById('dosP').value||0}&T=${+document.getElementById('dosT').value||300}&bin=${bsel.value}`);
+      const d=await r.json();if(!d.ok)throw new Error(d.error||r.status);st.textContent=`done in ${d.seconds} s`;LS.set('dos_last',{key:k,d});dosDraw(d)}
+    catch(e){st.textContent='failed: '+e.message}finally{if(tb)tb.disabled=false}};
 }
 function dosDraw(d){
   const out=document.getElementById('dosout');if(!out)return;
@@ -665,7 +670,7 @@ function dosDraw(d){
    <div><div class="mut"><b>Phonon DOS g(E)</b> extracted (band = ±1σ) against the frozen DFT prediction (area-matched).</div><div id="dosG" style="height:330px"></div></div></div>
   <h3 style="margin:12px 0 4px">What the calculation did</h3><ol style="margin:0;padding-left:20px">${d.steps.map(s=>`<li style="margin:4px 0"><b>${esc(s.title.replace(/^\d+\.\s*/,''))}.</b> ${esc(s.text)}</li>`).join('')}</ol>
   <details style="margin-top:8px"><summary>Automatic checks (${d.checks.filter(c=>c.status!=='OK').length} not OK)</summary><table>${d.checks.map(c=>`<tr><td style="color:${st[c.status]||'inherit'};font-weight:600">${esc(c.status)}</td><td style="text-align:left">${esc(c.check)}</td><td style="text-align:left">${esc(c.detail)}</td></tr>`).join('')}</table></details>
-  <p class="mut">Scans ${esc(d.scans.join(', '))} · ${fmt(d.counts.live_h,3)} h live · ${fmt(d.counts.total,4)} counts · pressure ${d.P} GPa · T ${d.T} K · server: <code>hpc_monitor/aps/aps_viewer_server.py</code></p>`;
+  <p class="mut">Scans ${esc(d.scans.join(', '))} · ${fmt(d.counts.live_h,3)} h live · ${fmt(d.counts.total,4)} counts · pressure ${d.P} GPa · T ${d.T} K · bin ${fmt(d.bin_meV||0.831,3)} meV · server: <code>hpc_monitor/aps/aps_viewer_server.py</code></p>`;
   if(!window.Plotly)return;
   const dark=matchMedia('(prefers-color-scheme: dark)').matches,fg=dark?'#e6e6e6':'#1d1d1f',grid=dark?'#333':'#e5e5e5';
   const L=(xt,yt)=>({margin:{l:55,r:10,t:10,b:45},paper_bgcolor:'rgba(0,0,0,0)',plot_bgcolor:'rgba(0,0,0,0)',font:{color:fg},xaxis:{title:xt,gridcolor:grid},yaxis:{title:yt,gridcolor:grid},legend:{orientation:'h',y:1.12},dragmode:'zoom'});
@@ -699,7 +704,8 @@ function multi(){
   <label>units <select id="mnorm">${Object.entries(NORMS).map(([k,o])=>`<option value="${k}"${k===st.norm?' selected':''}>${o.lab}</option>`).join('')}</select></label>
   <label>combine <select id="mmode"><option value="overlay">overlay (one curve per scan)</option><option value="sum"${st.mode==='sum'?' selected':''}>sum (add counts + time per bin)</option></select></label>
   ${allE?`<label><input type="checkbox" id="malign"${st.align?' checked':''}> align elastic peaks</label>`:''}
-  <label><input type="checkbox" id="mlog"${st.logy?' checked':''}> log y</label></div>
+  <label><input type="checkbox" id="mlog"${st.logy?' checked':''}> log y</label>
+  ${allE&&motors.length===1?`<button id="mdostop" style="padding:4px 12px;font-weight:600;margin-left:auto" title="runs the phonon-DOS inversion on exactly these scans; options (pressure, T, binning) and results are in the Phonon DOS section below the plot">▶ Phonon DOS of these ${sel.length} scans</button>`:''}</div>
   <div id="mplot" style="width:100%;height:440px"></div><div id="mwin"></div>${allE&&motors.length===1?'<div id="mdos"></div>':''}<div id="mscans"></div>`;
   const mpv=document.getElementById('mpv'),mnorm=document.getElementById('mnorm'),mmode=document.getElementById('mmode'),mal=document.getElementById('malign'),mlog=document.getElementById('mlog');
   const save=()=>{LS.set('multi_st',{pv:mpv.value,norm:mnorm.value,mode:mmode.value,align:mal?mal.checked:st.align,logy:mlog.checked});multi()};
@@ -712,6 +718,8 @@ function multi(){
     raw.map(d=>{const f=sel.find(g=>scanNm(g)===d.nm),C=d.c.reduce((a,b)=>a+b,0),T=d.t.reduce((a,b)=>a+b,0),x0=d.aligned?0:d.shift,inel=d.x.reduce((a,x,i)=>a+(Math.abs(x-x0)>2.5?d.c[i]:0),0);
       return `<tr><td><a href="#${encodeURIComponent(f.rel)}">${esc(d.nm)}</a></td><td style="text-align:left">${esc(f.title||'')}</td><td>${esc(locT(f.time))}</td><td>${f.acquired}/${f.npts}</td><td>${C.toFixed(0)}</td><td>${T.toFixed(0)}</td><td>${T?(C/T).toFixed(3):'-'}</td>${allE?`<td>${d.shift.toFixed(2)}</td><td>${inel.toFixed(0)}</td>`:''}</tr>`}).join('')+'</table></div>';
   dosPanel(sel);
+  {const tb=document.getElementById('mdostop');if(tb)tb.onclick=()=>{const m=document.getElementById('mdos');m.scrollIntoView({behavior:'smooth'});
+    const g=document.getElementById('dosgo');if(g)g.click()}}
   if(!window.Plotly){document.getElementById('mplot').innerHTML='<p class="mut">Plotly did not load (offline?).</p>';return}
   const dark=matchMedia('(prefers-color-scheme: dark)').matches,fg=dark?'#e6e6e6':'#1d1d1f',grid=dark?'#333':'#e5e5e5';
   const pal=['#1a5fb4','#c64600','#26a269','#9141ac','#e5a50a','#3584e4','#a51d2d','#2ec27e','#63452c','#813d9c'];
